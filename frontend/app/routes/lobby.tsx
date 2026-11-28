@@ -16,28 +16,40 @@ export default function Lobby() {
 
     async function refreshLobby() {
       try {
-        if (!roomCode) return;
-        const currentLobby = await getLobby(roomCode);
-        if (active) {
-          setLobby(currentLobby);
-          setError("");
+        const currentLobby = await getLobby(roomCode!);
+
+        if (!active) return;
+
+        setLobby(currentLobby);
+        setError("");
+
+        // Redirect immediately when the game starts.
+        if (
+          currentLobby.state === "drawing" ||
+          currentLobby.state === "swapping"
+        ) {
+          navigate(`/game/${roomCode}`);
         }
       } catch (requestError) {
         if (active) {
-          setError(requestError instanceof Error ? requestError.message : "Could not load lobby");
+          setError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Could not load lobby"
+          );
         }
       }
     }
 
-
     refreshLobby();
-    const interval = window.setInterval(refreshLobby, 2000);
+
+    const interval = window.setInterval(refreshLobby, 1000);
 
     return () => {
       active = false;
       window.clearInterval(interval);
     };
-  }, [roomCode]);
+  }, [roomCode, navigate]);
 
   async function handleLeaveLobby() {
     if (!roomCode) return;
