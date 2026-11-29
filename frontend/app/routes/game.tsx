@@ -1,9 +1,22 @@
-
+import "tldraw/tldraw.css";
+import {
+    Tldraw,
+    type Editor,
+    type TLUiOverrides,
+} from "tldraw";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, Link } from "react-router";
 import { useAuth } from "~/context/AuthContext";
 import type { Lobby } from "~/interfaces/lobby";
 import type { Player } from "~/interfaces/player";
+
+
+const uiOverrides: TLUiOverrides = {
+    tools(editor, tools) {
+        delete tools["text"];
+        return tools;
+    },
+};
 
 
 type GameResponse = {
@@ -20,13 +33,6 @@ export default function Game() {
     const { roomCode } = useParams();
     const { player, loading } = useAuth();
 
-    if (loading) {
-        return <div>Loading player session...</div>;
-    }
-    if (!player) {
-        return <div>Could not load player session. Please refresh.</div>;
-    }
-
     const currentPlayer = player as Player | null;
     const [lobby, setLobby] = useState<Lobby | null>(null);
 
@@ -37,7 +43,7 @@ export default function Game() {
     const [msgInput, setMsgInput] = useState("");
     const [error, setError] = useState<string | null>(null);
 
-    const canvasRef = useRef<HTMLCanvasElement>(null);
+    const editorRef = useRef<Editor | null>(null);
 
     const isDrawer =
         !!lobby &&
@@ -170,61 +176,33 @@ export default function Game() {
         return () => window.clearInterval(interval);
     }, [lobby?.state, lobby?.turnEndsAt, lobby?.swapEndsAt]);
 
-    // Drawing canvas.
+
+    // Manage tldraw editor permissions.
     useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-
-        ctx.lineWidth = 3;
-        ctx.lineCap = "round";
-        ctx.strokeStyle = "#000";
-
-        let drawing = false;
-
-        const start = (e: MouseEvent) => {
-            if (!canDraw) return;
-
-            drawing = true;
-            ctx.beginPath();
-            ctx.moveTo(e.offsetX, e.offsetY);
-        };
-
-        const draw = (e: MouseEvent) => {
-            if (!drawing || !canDraw) return;
-
-            ctx.lineTo(e.offsetX, e.offsetY);
-            ctx.stroke();
-        };
-
-        const stop = () => {
-            drawing = false;
-        };
-
-        canvas.addEventListener("mousedown", start);
-        canvas.addEventListener("mousemove", draw);
-        canvas.addEventListener("mouseup", stop);
-        canvas.addEventListener("mouseleave", stop);
-
-        return () => {
-            canvas.removeEventListener("mousedown", start);
-            canvas.removeEventListener("mousemove", draw);
-            canvas.removeEventListener("mouseup", stop);
-            canvas.removeEventListener("mouseleave", stop);
-        };
+        editorRef.current?.updateInstanceState({
+            isReadonly: !canDraw,
+        });
     }, [canDraw]);
 
-    const clearCanvas = () => {
-        const canvas = canvasRef.current;
+    // Initialize the tldraw editor.
+    const handleEditorMount = useCallback((editor: Editor) => {
+        editorRef.current = editor;
 
-        if (!canvas) return;
+        editor.updateInstanceState({
+            isReadonly: !canDraw,
+        });
 
-        const ctx = canvas.getContext("2d");
+        editor.setCurrentTool("draw");
+    }, [canDraw]);
 
-        ctx?.clearRect(0, 0, canvas.width, canvas.height);
-    };
+    // Clear all drawings.
+    const clearCanvas = useCallback(() => {
+        const editor = editorRef.current;
+
+        if (!editor) return;
+
+        editor.deleteShapes([...editor.getCurrentPageShapeIds()]);
+    }, []);
 
     // Submit a guess. The backend validates the answer.
     const handleGuess = async () => {
@@ -301,6 +279,12 @@ export default function Game() {
         player => getPlayerKey(player) === lobby.drawer
     );
 
+    if (loading) {
+        return <div>Loading player session...</div>;
+    }
+    if (!player) {
+        return <div>Could not load player session. Please refresh.</div>;
+    }
     if (error) {
         return (
             <main className="min-h-screen bg-[#F8F3E8] flex flex-col items-center justify-center">
@@ -323,7 +307,7 @@ export default function Game() {
         return (
             <main className="min-h-screen bg-[#F8F3E8] flex items-center justify-center">
                 <h1 className="text-2xl font-bold">Loading game...</h1>
-                
+
             </main>
         );
     }
@@ -390,14 +374,19 @@ export default function Game() {
                             : "Guess the animal!"}
                     </h1>
 
-                    <canvas
-                        ref={canvasRef}
-                        width={800}
-                        height={600}
-                        className={`border-2 border-[#252525] bg-white ${
-                            canDraw ? "cursor-crosshair" : "cursor-default"
-                        }`}
-                    />
+                    <div
+                        className="h-[600px] w-full overflow-hidden border-2 border-[#252525] bg-white"
+                    >
+                        <Tldraw
+                            onMount={handleEditorMount}
+                            overrides={uiOverrides}
+                            components={{
+                                MainMenu: null,
+                                PageMenu: null,
+                            }}
+                            hideUi={false}
+                        />
+                    </div>
 
                     {isDrawer ? (
                         <p className="mt-4 font-bold">
