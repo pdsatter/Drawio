@@ -5,6 +5,7 @@ import (
 
 	"drawio/internal/api/handlers"
 	"drawio/internal/auth"
+	"drawio/internal/drawing"
 	"drawio/internal/lobby"
 )
 
@@ -16,6 +17,12 @@ func NewRouter(
 
 	lobbyHandler := handlers.NewLobbyHandler(
 		lobbyManager,
+		sessions.ResolvePlayer,
+	)
+	drawingManager := drawing.NewManager()
+	drawingHandler := handlers.NewDrawingHandler(
+		lobbyManager,
+		drawingManager,
 		sessions.ResolvePlayer,
 	)
 
@@ -30,6 +37,7 @@ func NewRouter(
 	mux.HandleFunc("POST /lobbies/{code}/start", lobbyHandler.StartGame)
 	mux.HandleFunc("GET /lobbies/{code}/animal", lobbyHandler.GetAnimal)
 	mux.HandleFunc("POST /lobbies/{code}/messages", lobbyHandler.SendMessage)
+	mux.HandleFunc("GET /lobbies/{code}/drawing", drawingHandler.Connect)
 
 	return mux
 }
