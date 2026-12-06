@@ -2,9 +2,14 @@ package drawing
 
 import "encoding/json"
 
+type DocumentSnapshot struct {
+    Store  map[string]json.RawMessage `json:"store"`
+    Schema json.RawMessage            `json:"schema"`
+}
+
 type Snapshot struct {
-	Store  map[string]json.RawMessage `json:"store"`
-	Schema json.RawMessage            `json:"schema"`
+    Document DocumentSnapshot `json:"document"`
+    Session  json.RawMessage  `json:"session"`
 }
 
 type ClientMessage struct {

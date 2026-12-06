@@ -3,6 +3,7 @@ package drawing
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 
@@ -115,8 +116,7 @@ func (m *Manager) Unregister(code string, client *Client) {
 
 	delete(room.Clients, client)
 	close(client.send)
-
-	// Keep the room snapshot so reconnecting players can recover it.
+	client.conn.Close()
 }
 
 // broadcastLocked sends a message to every client except the sender.
@@ -147,16 +147,21 @@ func (m *Manager) PublishSnapshot(
 	sender *Client,
 	snapshot *Snapshot,
 ) error {
-	if snapshot == nil || snapshot.Store == nil ||
-		len(snapshot.Schema) == 0 ||
-		!json.Valid(snapshot.Schema) {
+	if snapshot == nil || snapshot.Document.Store == nil ||
+		len(snapshot.Document.Schema) == 0 ||
+		!json.Valid(snapshot.Document.Schema) {
+		println("Invalid snapshot received:", snapshot)
 		return ErrInvalidSnapshot
 	}
-
-	data, err := json.Marshal(ServerMessage{
+	// Logging Below
+	println("Snapshot received:", snapshot)
+	
+	
+	snapshotData, err := json.Marshal(ServerMessage{
 		Type:     "snapshot",
 		Snapshot: snapshot,
 	})
+	log.Printf("[DRAWING] Received snapshot: %s", string(snapshotData))
 
 	if err != nil {
 		return err
@@ -169,7 +174,7 @@ func (m *Manager) PublishSnapshot(
 
 	room.Snapshot = snapshot
 
-	m.broadcastLocked(room, sender, data)
+	m.broadcastLocked(room, sender, snapshotData)
 
 	return nil
 }
@@ -234,7 +239,7 @@ func (m *Manager) PublishChanges(
 			return ErrInvalidChanges
 		}
 
-		room.Snapshot.Store[item.ID] = record
+		room.Snapshot.Document.Store[item.ID] = record
 	}
 
 	for _, record := range message.Updated {
@@ -246,11 +251,11 @@ func (m *Manager) PublishChanges(
 			return ErrInvalidChanges
 		}
 
-		room.Snapshot.Store[item.ID] = record
+		room.Snapshot.Document.Store[item.ID] = record
 	}
 
 	for _, id := range message.Removed {
-		delete(room.Snapshot.Store, id)
+		delete(room.Snapshot.Document.Store, id)
 	}
 
 	m.broadcastLocked(room, sender, data)

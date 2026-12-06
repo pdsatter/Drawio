@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -66,54 +67,78 @@ func (h *DrawingHandler) Connect(
 	w http.ResponseWriter,
 	r *http.Request,
 ) {
-	// Authenticate player.
-	player, err := h.ResolvePlayer(r)
+	log.Println("Drawing WebSocket request received:", r.URL.Path)
+	code := r.PathValue("code")
 
+	log.Printf(
+		"[DRAWING] Connection request: code=%s origin=%s remote=%s",
+		code,
+		r.Header.Get("Origin"),
+		r.RemoteAddr,
+	)
+
+	player, err := h.ResolvePlayer(r)
 	if err != nil {
+		log.Printf("[DRAWING] Authentication failed: %v", err)
 		writeError(w, http.StatusUnauthorized, "Authentication required")
 		return
 	}
 
-	code := r.PathValue("code")
+	log.Printf("[DRAWING] Authenticated player: %+v", player)
 
-	// Retrieve lobby.
 	currentLobby, err := h.LobbyManager.GetLobby(code)
-
 	if err != nil {
+		log.Printf("[DRAWING] Lobby lookup failed: %v", err)
+
 		if errors.Is(err, lobby.ErrLobbyNotFound) {
 			writeError(w, http.StatusNotFound, "Lobby not found")
 		} else {
 			writeError(w, http.StatusInternalServerError, "Could not retrieve lobby")
 		}
-
 		return
 	}
 
-	// Verify membership.
+	log.Printf(
+		"[DRAWING] Lobby state=%s drawer=%v players=%d",
+		currentLobby.State,
+		currentLobby.Drawer,
+		len(currentLobby.Players),
+	)
+
 	if !isLobbyMember(currentLobby, player) {
-		writeError(w, http.StatusForbidden, "You are not a member of this lobby")
+		log.Printf("[DRAWING] Player is not a lobby member")
+		writeError(w, http.StatusForbidden, "Not a lobby member")
 		return
 	}
 
-	// Drawing is only available during a drawing turn.
 	if currentLobby.State != lobby.StateDrawing {
-		writeError(w, http.StatusConflict, "The game is not currently drawing")
+		log.Printf("[DRAWING] Lobby is not drawing")
+		writeError(w, http.StatusConflict, "Game is not drawing")
 		return
 	}
 
-	// Upgrade HTTP to WebSocket.
+	if currentLobby.Drawer == nil {
+		log.Printf("[DRAWING] No drawer assigned")
+		writeError(w, http.StatusConflict, "No drawer assigned")
+		return
+	}
+
 	conn, err := drawingUpgrader.Upgrade(w, r, nil)
-
 	if err != nil {
+		log.Printf("[DRAWING] Upgrade failed: %v", err)
 		return
 	}
 
-	client := h.DrawingManager.Register(code, conn, *currentLobby.Drawer,)
+	log.Printf("[DRAWING] WebSocket upgraded successfully: %s", code)
 
-	// Start the outgoing message handler.
+	client := h.DrawingManager.Register(
+		code,
+		conn,
+		*currentLobby.Drawer,
+	)
+
 	go h.writePump(client)
 
-	// Process incoming messages.
 	h.readPump(code, player, client)
 }
 
@@ -146,13 +171,13 @@ func (h *DrawingHandler) writePump(client *drawing.Client) {
 	}
 }
 
-// readPump receives drawing changes from a client.
 func (h *DrawingHandler) readPump(
 	code string,
 	player lobby.Player,
 	client *drawing.Client,
 ) {
 	defer func() {
+		log.Printf("[DRAWING] Disconnecting client from lobby %s", code)
 		h.DrawingManager.Unregister(code, client)
 		client.Close()
 	}()
@@ -168,33 +193,46 @@ func (h *DrawingHandler) readPump(
 		_, data, err := client.ReadMessage()
 
 		if err != nil {
+			if websocket.IsUnexpectedCloseError(
+				err,
+				websocket.CloseGoingAway,
+				websocket.CloseNormalClosure,
+			) {
+				log.Printf("[DRAWING] Unexpected read error: %v", err)
+			} else {
+				log.Printf("[DRAWING] Client disconnected: %v", err)
+			}
 			return
 		}
 
 		var message drawing.ClientMessage
 
 		if err := json.Unmarshal(data, &message); err != nil {
+			log.Printf("[DRAWING] Invalid JSON: %v | Data: %s", err, data)
 			return
 		}
 
-		// Revalidate membership and game state for every message.
-		currentLobby, err := h.LobbyManager.GetLobby(code)
+		log.Printf("[DRAWING] Received message: %s", message.Type)
 
+		currentLobby, err := h.LobbyManager.GetLobby(code)
 		if err != nil {
+			log.Printf("[DRAWING] Lobby lookup failed: %v", err)
 			return
 		}
 
 		if !isLobbyMember(currentLobby, player) {
+			log.Printf("[DRAWING] Player is not a lobby member")
 			return
 		}
 
 		if currentLobby.State != lobby.StateDrawing {
+			log.Printf("[DRAWING] Lobby is no longer drawing")
 			return
 		}
 
-		// Only the current drawer may publish drawing changes.
 		if currentLobby.Drawer == nil ||
 			*currentLobby.Drawer != playerKey(player) {
+			log.Printf("[DRAWING] Player is not the current drawer")
 			return
 		}
 
@@ -205,6 +243,7 @@ func (h *DrawingHandler) readPump(
 				client,
 				message.Snapshot,
 			); err != nil {
+				log.Printf("[DRAWING] Snapshot publishing failed: %v", err)
 				return
 			}
 
@@ -214,11 +253,15 @@ func (h *DrawingHandler) readPump(
 				client,
 				message,
 			); err != nil {
+				log.Printf("[DRAWING] Changes publishing failed: %v", err)
 				return
 			}
+
 		case "reset":
 			h.DrawingManager.ClearRoom(code)
+
 		default:
+			log.Printf("[DRAWING] Unknown message type: %s", message.Type)
 			return
 		}
 

@@ -1,7 +1,10 @@
 import "tldraw/tldraw.css";
 import {
+    getSnapshot,
+    loadSnapshot,
     Tldraw,
     type Editor,
+    type RecordId,
     type TLUiOverrides,
 } from "tldraw";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -9,6 +12,8 @@ import { useParams, Link } from "react-router";
 import { useAuth } from "~/context/AuthContext";
 import type { Lobby } from "~/interfaces/lobby";
 import type { Player } from "~/interfaces/player";
+import backendUrl from "~/api/backendUrl";
+import type { ServerMessage } from "~/interfaces/drawing";
 
 
 const uiOverrides: TLUiOverrides = {
@@ -17,6 +22,7 @@ const uiOverrides: TLUiOverrides = {
         return tools;
     },
 };
+
 
 
 type GameResponse = {
@@ -35,6 +41,7 @@ export default function Game() {
 
     const currentPlayer = player as Player | null;
     const [lobby, setLobby] = useState<Lobby | null>(null);
+    const [editorReady, setEditorReady] = useState(false);
 
     const [targetAnimal, setTargetAnimal] = useState<string | null>(null);
     const [guess, setGuess] = useState("");
@@ -44,6 +51,7 @@ export default function Game() {
     const [error, setError] = useState<string | null>(null);
 
     const editorRef = useRef<Editor | null>(null);
+    const socketCleanupRef = useRef<(() => void) | null>(null);
 
     const isDrawer =
         !!lobby &&
@@ -86,6 +94,128 @@ export default function Game() {
             );
         }
     }, [roomCode]);
+
+    const drawingSocketRef = useRef<WebSocket | null>(null);
+
+    const handleDrawingMessage = (message: ServerMessage) => {
+        const editor = editorRef.current;
+        if (!editor) return;
+
+        switch (message.type) {
+            case "snapshot":
+                if (message.snapshot) {
+                    loadSnapshot(editor.store, message.snapshot);
+                }
+                break;
+
+            case "changes":
+                editor.store.mergeRemoteChanges(() => {
+                    if (message.added?.length) {
+                        editor.store.put(message.added);
+                    }
+
+                    if (message.updated?.length) {
+                        editor.store.put(message.updated);
+                    }
+
+                    if (message.removed?.length) {
+                        editor.store.remove(
+                            message.removed as Parameters<typeof editor.store.remove>[0]
+                        );
+                    }
+                });
+                break;
+
+            case "reset":
+                editor.deleteShapes([...editor.getCurrentPageShapeIds()]);
+                break;
+        }
+    };
+
+    // Connect to the drawing WebSocket.
+    useEffect(() => {
+        // Wait to connect to Drawing websocket until drawing starts.
+        if (!roomCode || !player || !isDrawing) return;
+
+        const wsProtocol =
+            window.location.protocol === "https:" ? "wss:" : "ws:";
+
+        const wsUrl = `${wsProtocol}//${window.location.host}/api/lobbies/${roomCode}/drawing`;
+        console.log("Connecting to drawing WebSocket:", wsUrl);
+
+        const socket = new WebSocket(wsUrl);
+        drawingSocketRef.current = socket;
+
+        socket.onopen = () => {
+            console.log("[DRAWING] WebSocket connected");
+
+            const editor = editorRef.current;
+            if (!editor || !canDraw) return;
+
+            // Subscribe before sending the initial snapshot.
+            const cleanup = editor.store.listen(
+                ({ changes }) => {
+                    if (socket.readyState !== WebSocket.OPEN) return;
+
+                    const { added, updated, removed } = changes;
+
+                    const message = {
+                        type: "changes",
+                        added: Object.values(added),
+                        updated: Object.values(updated).map(([, after]) => after),
+                        removed: Object.keys(removed),
+                    };
+
+                    socket.send(JSON.stringify(message));
+                },
+                {
+                    source: "user",
+                    scope: "document",
+                }
+            );
+
+            // Send the initial snapshot.
+            socket.send(JSON.stringify({
+                type: "snapshot",
+                snapshot: getSnapshot(editor.store),
+            }));
+
+            console.log("[DRAWING] Initial snapshot sent");
+
+            // Keep the cleanup function for when the socket closes.
+            socketCleanupRef.current = cleanup;
+        };
+
+        socket.onmessage = (event) => {
+            console.log("sent message");
+            const message = JSON.parse(event.data);
+            handleDrawingMessage(message);
+        };
+
+        socket.onerror = (event) => {
+            console.error("Drawing WebSocket error:", event);
+        };
+
+        socket.onclose = (event) => {
+            console.log("Drawing WebSocket disconnected", {
+                code: event.code,
+                reason: event.reason,
+                wasClean: event.wasClean,
+            });
+        };
+
+        return () => {
+            socketCleanupRef.current?.();
+            socketCleanupRef.current = null;
+
+            socket.close();
+
+            if (drawingSocketRef.current === socket) {
+                drawingSocketRef.current = null;
+            }
+        };
+
+    }, [roomCode, player, isDrawing, canDraw]);
 
     // Poll for lobby changes.
     useEffect(() => {
@@ -188,12 +318,12 @@ export default function Game() {
     const handleEditorMount = useCallback((editor: Editor) => {
         editorRef.current = editor;
 
-        editor.updateInstanceState({
-            isReadonly: !canDraw,
-        });
-
+        editor.updateInstanceState({ isReadonly: !canDraw, });
         editor.setCurrentTool("draw");
+
+        setEditorReady(true);
     }, [canDraw]);
+
 
     // Clear all drawings.
     const clearCanvas = useCallback(() => {
