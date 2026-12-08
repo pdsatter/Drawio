@@ -44,7 +44,6 @@ export default function Game() {
     const [editorReady, setEditorReady] = useState(false);
 
     const [targetAnimal, setTargetAnimal] = useState<string | null>(null);
-    const [guess, setGuess] = useState("");
     const [secondsLeft, setSecondsLeft] = useState(0);
     const [points, setPoints] = useState(0);
     const [msgInput, setMsgInput] = useState("");
@@ -52,6 +51,7 @@ export default function Game() {
 
     const editorRef = useRef<Editor | null>(null);
     const socketCleanupRef = useRef<(() => void) | null>(null);
+    const displayedWordRoundRef = useRef<number | null>(null);
 
     const isDrawer =
         !!lobby &&
@@ -62,7 +62,6 @@ export default function Game() {
     const isSwapping = lobby?.state === "swapping";
 
     const canDraw = isDrawer && isDrawing;
-    const canGuess = !isDrawer && isDrawing && !!currentPlayer;
 
     const canChat =
         !!lobby &&
@@ -230,6 +229,7 @@ export default function Game() {
     useEffect(() => {
         if (!roomCode || !isDrawer || !isDrawing) {
             setTargetAnimal(null);
+            displayedWordRoundRef.current = null;
             return;
         }
 
@@ -250,6 +250,16 @@ export default function Game() {
 
                 if (!cancelled) {
                     setTargetAnimal(data.animal);
+                    const wordRound = lobby?.wordRound ?? 0;
+                    const isNextWord = displayedWordRoundRef.current !== null &&
+                        displayedWordRoundRef.current !== wordRound;
+                    displayedWordRoundRef.current = wordRound;
+
+                    if (isNextWord) {
+                        editorRef.current?.deleteShapes([
+                            ...editorRef.current.getCurrentPageShapeIds(),
+                        ]);
+                    }
                 }
             } catch (err) {
                 if (!cancelled) {
@@ -271,7 +281,8 @@ export default function Game() {
         roomCode,
         isDrawer,
         isDrawing,
-        lobby?.turnEndsAt
+        lobby?.wordRound,
+        lobby?.turnEndsAt,
     ]);
 
     // Display-only countdown based on backend deadlines.
@@ -325,54 +336,6 @@ export default function Game() {
     }, [canDraw]);
 
 
-    // Clear all drawings.
-    const clearCanvas = useCallback(() => {
-        const editor = editorRef.current;
-
-        if (!editor) return;
-
-        editor.deleteShapes([...editor.getCurrentPageShapeIds()]);
-    }, []);
-
-    // Submit a guess. The backend validates the answer.
-    const handleGuess = async () => {
-        if (!roomCode || !canGuess || !guess.trim()) return;
-
-        try {
-            const response = await fetch(
-                `/api/lobbies/${roomCode}/guess`,
-                {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                    },
-                    credentials: "include",
-                    body: JSON.stringify({
-                        guess: guess.trim(),
-                    }),
-                }
-            );
-
-            if (!response.ok) {
-                throw new Error("Failed to submit guess.");
-            }
-
-            const data = await response.json();
-
-            if (data.correct) {
-                setPoints(prev => prev + (data.points ?? 0));
-                clearCanvas();
-            }
-
-            setGuess("");
-            await refreshLobby();
-        } catch (err) {
-            setError(
-                err instanceof Error ? err.message : "Guess failed."
-            );
-        }
-    };
-
     // Submit chat message.
     const handleSendMessage = async () => {
         if (!roomCode || !canChat || !msgInput.trim()) return;
@@ -396,8 +359,11 @@ export default function Game() {
                 throw new Error("Unable to send message.");
             }
 
+            const data: { lobby: Lobby; correct: boolean; points: number } =
+                await response.json();
             setMsgInput("");
-            await refreshLobby();
+            setLobby(data.lobby);
+            if (data.correct) setPoints(previous => previous + data.points);
         } catch (err) {
             setError(
                 err instanceof Error ? err.message : "Message failed."
@@ -522,29 +488,7 @@ export default function Game() {
                         <p className="mt-4 font-bold">
                             You are drawing!
                         </p>
-                    ) : (
-                        <div className="mt-4 flex items-center gap-2">
-                            <input
-                                type="text"
-                                value={guess}
-                                onChange={e => setGuess(e.target.value)}
-                                onKeyDown={e => {
-                                    if (e.key === "Enter") handleGuess();
-                                }}
-                                placeholder="Guess the animal"
-                                className="flex-1 rounded border px-3 py-2"
-                                disabled={!canGuess}
-                            />
-
-                            <button
-                                onClick={handleGuess}
-                                disabled={!canGuess || !guess.trim()}
-                                className="rounded bg-[#F28C45] px-4 py-2 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                Guess
-                            </button>
-                        </div>
-                    )}
+                    ) : null}
 
                     <div className="mt-4 font-bold">
                         Your points: {points}

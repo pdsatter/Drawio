@@ -1,4 +1,3 @@
-
 package lobby
 
 import (
@@ -12,15 +11,15 @@ import (
 )
 
 var (
-	ErrLobbyNotFound = errors.New("lobby not found")
-	ErrPlayerExists  = errors.New("player already in lobby")
-	ErrInvalidPlayer = errors.New("invalid player")
-	ErrAlreadyDrawer = errors.New("player is already the drawer")
-	ErrNoNextDrawer  = errors.New("no eligible next drawer")
-	ErrGameStarted   = errors.New("game has already started")
+	ErrLobbyNotFound  = errors.New("lobby not found")
+	ErrPlayerExists   = errors.New("player already in lobby")
+	ErrInvalidPlayer  = errors.New("invalid player")
+	ErrAlreadyDrawer  = errors.New("player is already the drawer")
+	ErrNoNextDrawer   = errors.New("no eligible next drawer")
+	ErrGameStarted    = errors.New("game has already started")
 	ErrGameNotStarted = errors.New("game has not started")
-	ErrNotDrawer     = errors.New("only the current drawer can access the animal")
-	ErrCannotChat    = errors.New("current drawer cannot send messages")
+	ErrNotDrawer      = errors.New("only the current drawer can access the animal")
+	ErrCannotChat     = errors.New("current drawer cannot send messages")
 )
 
 const (
@@ -533,16 +532,34 @@ func (m *Manager) SendMessage(
 
 	if currentLobby.State == StateDrawing {
 		animal, hasAnimal := m.animals[code]
+		now := time.Now()
 
-		if hasAnimal && normalizeGuess(message) == normalizeGuess(animal) {
+		if hasAnimal && now.Before(currentLobby.TurnDeadline) &&
+			normalizeGuess(message) == normalizeGuess(animal) {
 			correct = true
-			points = CorrectGuessPoints
+			remaining := currentLobby.TurnDeadline.Sub(now)
+			points = int((time.Duration(CorrectGuessPoints)*remaining + DrawingDuration - 1) / DrawingDuration)
+			if points < 1 {
+				points = 1
+			}
+
+			nextAnimal, err := randomAnimal()
+			if err != nil {
+				return nil, false, 0, err
+			}
+			m.animals[code] = nextAnimal
+			currentLobby.WordRound++
 
 			if m.scores[code] == nil {
 				m.scores[code] = make(map[string]int)
 			}
 
 			m.scores[code][key] += points
+
+			currentLobby.Messages = append(currentLobby.Messages, Message{
+				Player:  Player{Name: "Game", Icon: "🎉"},
+				Message: "The word was " + animal,
+			})
 		}
 	}
 

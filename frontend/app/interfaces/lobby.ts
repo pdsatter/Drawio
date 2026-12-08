@@ -13,6 +13,7 @@ export interface Lobby {
 	turnEndsAt: number;
 	swapEndsAt: number;
 	timeLeft: number;
+	wordRound: number;
 }
 
 export interface Message {

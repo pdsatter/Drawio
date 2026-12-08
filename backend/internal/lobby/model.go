@@ -1,4 +1,3 @@
-
 package lobby
 
 import "time"
@@ -48,7 +47,7 @@ const (
 )
 
 const (
-	DrawingDuration = 60 * time.Second
+	DrawingDuration  = 60 * time.Second
 	SwappingDuration = 10 * time.Second
 )
 
@@ -71,7 +70,8 @@ type Lobby struct {
 	TimeLeft int `json:"timeLeft"`
 
 	TimerReset int `json:"timerReset"`
-	
+	WordRound  int `json:"wordRound"`
+
 	// Internal deadlines. Not exposed through JSON.
 	TurnDeadline time.Time `json:"-"`
 	SwapDeadline time.Time `json:"-"`
